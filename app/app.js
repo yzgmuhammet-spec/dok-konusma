@@ -248,7 +248,7 @@ function wireAI(el) {
   $("#ais", el).onclick = async () => {
     const c = aiCfg(), key = $("#aik", el).value.trim() || c.key, prov = $("#aip", el).value, model = $("#aim", el).value.trim();
     if (!key) { out.textContent = "Önce anahtarı yapıştır."; return; }
-    lsSet(AIK, { prov, key, model }); aiCall.model = null;
+    lsSet(AIK, { prov, key, model }); aiCall.list = null;
     out.innerHTML = `<span class="spin"></span> Deneniyor…`;
     try {
       const t = await aiCall("Reply with exactly: OK", false);
@@ -257,7 +257,7 @@ function wireAI(el) {
       $("#aik", el).value = ""; toast("Yapay zekâ bağlandı: " + AI_PROV[prov].name);
     } catch (e) { out.innerHTML = `<span class="bad">Olmadı: ${esc((e && (e.message || e.code)) || "bağlantı engellendi")}</span>`; }
   };
-  if ($("#aid", el)) $("#aid", el).onclick = () => { try { localStorage.removeItem(AIK); } catch (e) {} aiCall.model = null; if (CAP.sample && CAP.sample.ext) CAP.sample = null; toast("Anahtar silindi."); route(); };
+  if ($("#aid", el)) $("#aid", el).onclick = () => { try { localStorage.removeItem(AIK); } catch (e) {} aiCall.list = null; if (CAP.sample && CAP.sample.ext) CAP.sample = null; toast("Anahtar silindi."); route(); };
 }
 
 // ============ Claude dışında yapay zekâ: Gemini / Groq (kullanıcının kendi anahtarıyla) ============
@@ -269,42 +269,68 @@ const AI_PROV = {
   gemini: { name: "Google Gemini", keyUrl: "https://aistudio.google.com/apikey" },
   groq: { name: "Groq", keyUrl: "https://console.groq.com/keys" },
 };
-async function aiPickModel(c) {
-  if (c.model) return c.model;
+// Anahtarla erişilebilen modellerden aday listesi (en iyi önce, hafif modeller yedek olarak sonda)
+async function aiModels(c) {
+  let list = [];
   if (c.prov === "gemini") {
     const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", { headers: { "x-goog-api-key": c.key } });
     if (!r.ok) throw aiErr(r.status);
-    const ms = ((await r.json()).models || []).filter((m) => (m.supportedGenerationMethods || []).includes("generateContent") && /flash/.test(m.name) && !/lite|image|tts|audio|live|thinking|exp|preview/.test(m.name));
+    const ms = ((await r.json()).models || []).filter((m) => (m.supportedGenerationMethods || []).includes("generateContent") && /gemini/.test(m.name) && /flash/.test(m.name) && !/image|tts|audio|live|thinking|exp|embed/.test(m.name));
     const ver = (n) => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0);
-    ms.sort((a, b) => ver(b.name) - ver(a.name));
-    if (!ms[0]) throw { code: "no_model", message: "Uygun Gemini modeli bulunamadı" };
-    return ms[0].name.replace(/^models\//, "");
+    const rank = (n) => (/preview/.test(n) ? 2 : 0) + (/lite/.test(n) ? 1 : 0);
+    ms.sort((a, b) => rank(a.name) - rank(b.name) || ver(b.name) - ver(a.name));
+    list = ms.map((m) => m.name.replace(/^models\//, ""));
+  } else {
+    const r = await fetch("https://api.groq.com/openai/v1/models", { headers: { Authorization: "Bearer " + c.key } });
+    if (!r.ok) throw aiErr(r.status);
+    const ids = ((await r.json()).data || []).map((m) => m.id).filter((id) => !/whisper|tts|guard|playai|orpheus|prompt|compound/i.test(id));
+    const pref = ["llama-3.3-70b-versatile", "openai/gpt-oss-120b", "moonshotai/kimi-k2-instruct", "qwen/qwen3-32b", "openai/gpt-oss-20b", "llama-3.1-8b-instant"];
+    list = pref.filter((x) => ids.includes(x)).concat(ids.filter((x) => !pref.includes(x)));
   }
-  const r = await fetch("https://api.groq.com/openai/v1/models", { headers: { Authorization: "Bearer " + c.key } });
-  if (!r.ok) throw aiErr(r.status);
-  const ids = ((await r.json()).data || []).map((m) => m.id).filter((id) => !/whisper|tts|guard|playai|orpheus|prompt/i.test(id));
-  const pref = ["llama-3.3-70b-versatile", "openai/gpt-oss-120b", "moonshotai/kimi-k2-instruct", "qwen/qwen3-32b"];
-  return pref.find((x) => ids.includes(x)) || ids[0];
+  if (c.model) list = [c.model].concat(list.filter((x) => x !== c.model));
+  if (!list.length) throw { code: "no_model", message: "Uygun model bulunamadı" };
+  return list.slice(0, 6);
 }
-const aiErr = (st) => ({ code: st === 429 ? "rate_limited" : st === 401 || st === 403 || st === 400 ? "bad_key" : "upstream_error", message: st === 429 ? "Ücretsiz kota doldu; biraz bekle" : st === 401 || st === 403 || st === 400 ? "Anahtar geçersiz ya da yetkisiz" : "Sunucu hatası " + st });
-async function aiCall(msgs, json) {
-  const c = aiCfg(); if (!c.key) throw { code: "no_ai" };
-  if (!aiCall.model || aiCall.for !== c.prov + c.key.slice(-6) + (c.model || "")) { aiCall.model = await aiPickModel(c); aiCall.for = c.prov + c.key.slice(-6) + (c.model || ""); }
-  const m = typeof msgs === "string" ? [{ role: "user", content: msgs }] : msgs.map((x) => ({ role: x.role === "assistant" ? "assistant" : "user", content: typeof x.content === "string" ? x.content : JSON.stringify(x.content) }));
+const aiErr = (st) => ({ status: st, code: st === 429 ? "rate_limited" : st === 401 || st === 403 ? "bad_key" : st === 400 ? "bad_request" : st === 404 ? "no_model" : "upstream_error",
+  message: st === 429 ? "Ücretsiz kota doldu; biraz bekleyip tekrar dene" : st === 401 || st === 403 ? "Anahtar geçersiz ya da yetkisiz" : st === 400 ? "Anahtar ya da istek geçersiz (400)" : st === 503 || st === 500 || st === 502 || st === 504 ? "Servis şu an çok yoğun (" + st + "); birazdan tekrar dene" : "Sunucu hatası " + st });
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function aiOnce(c, model, m, json) {
   let r, text;
   if (c.prov === "gemini") {
-    r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(aiCall.model)}:generateContent`, { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": c.key },
+    r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": c.key },
       body: JSON.stringify({ contents: m.map((x) => ({ role: x.role === "assistant" ? "model" : "user", parts: [{ text: x.content }] })), generationConfig: json ? { responseMimeType: "application/json" } : {} }) });
     if (!r.ok) throw aiErr(r.status);
     const d = await r.json(); text = ((((d.candidates || [])[0] || {}).content || {}).parts || []).map((p) => p.text || "").join("");
   } else {
     r = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + c.key },
-      body: JSON.stringify({ model: aiCall.model, messages: json ? [{ role: "system", content: "Reply with a single valid JSON object only." }].concat(m) : m, ...(json ? { response_format: { type: "json_object" } } : {}) }) });
+      body: JSON.stringify({ model, messages: json ? [{ role: "system", content: "Reply with a single valid JSON object only." }].concat(m) : m, ...(json ? { response_format: { type: "json_object" } } : {}) }) });
     if (!r.ok) throw aiErr(r.status);
     const d = await r.json(); text = (((d.choices || [])[0] || {}).message || {}).content || "";
   }
-  if (!text) throw { code: "empty", message: "Boş yanıt" };
+  if (!text) throw { code: "empty", status: 503, message: "Boş yanıt" };
   return text;
+}
+// Yoğunluk (5xx) ya da kota (429) olursa: aynı modeli kısa beklemeyle bir kez daha dene, sonra sıradaki modele geç
+async function aiCall(msgs, json) {
+  const c = aiCfg(); if (!c.key) throw { code: "no_ai" };
+  const sig = c.prov + c.key.slice(-6) + (c.model || "");
+  if (!aiCall.list || aiCall.for !== sig) { aiCall.list = await aiModels(c); aiCall.for = sig; aiCall.model = aiCall.list[0]; }
+  const m = typeof msgs === "string" ? [{ role: "user", content: msgs }] : msgs.map((x) => ({ role: x.role === "assistant" ? "assistant" : "user", content: typeof x.content === "string" ? x.content : JSON.stringify(x.content) }));
+  const order = [aiCall.model].concat(aiCall.list.filter((x) => x !== aiCall.model));
+  let last;
+  for (const model of order) {
+    for (let k = 0; k < 2; k++) {
+      try { const t = await aiOnce(c, model, m, json); aiCall.model = model; return t; }
+      catch (e) {
+        last = e;
+        if (e.code === "bad_key") throw e;
+        if (e.status === 404 || e.status === 400 || e.status === 429) break;
+        if (!(e.status >= 500) && !(e instanceof TypeError)) throw e;
+        await wait(1200 * (k + 1));
+      }
+    }
+  }
+  throw last || { code: "upstream_error", message: "Yanıt alınamadı" };
 }
 function parseJSONLoose(t) {
   t = String(t).replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "").trim();
