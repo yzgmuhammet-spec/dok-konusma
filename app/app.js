@@ -150,6 +150,25 @@ function audioIn() { try { if (navigator.audioSession) navigator.audioSession.ty
   };
   document.addEventListener("touchend", un, true); document.addEventListener("click", un, true);
 })();
+// Telefon/tarayıcı sesi: kullanıcı seçtiyse o; yoksa en doğal kadın sesi (Gelişmiş/Premium sürümler önce)
+const FEMALE = { en: ["Ava", "Zoe", "Serena", "Samantha", "Allison", "Susan", "Kate", "Stephanie", "Karen", "Moira", "Tessa", "Fiona", "Victoria", "Joelle", "Nicky", "Martha", "Catherine", "Libby", "Sonia", "Jenny", "Aria", "Zira", "Hazel", "Female"], ja: ["Kyoko", "O-ren", "Nanami", "Haruka", "Ayumi", "Female"] };
+const MALE = /(Daniel|Arthur|Fred|Alex|Tom|Oliver|Aaron|Gordon|Rishi|Evan|Nathan|Reed|Rocko|Grandpa|Eddy|Ralph|Albert|Junior|Bruce|David|Mark|George|Ryan|Guy|Otoya|Hattori|Ichiro|Keita|Male)/i;
+function voiceRank(v, lang) {
+  const n = v.name, names = FEMALE[lang] || [], i = names.findIndex((f) => n.includes(f));
+  let r = i >= 0 ? 100 - i : MALE.test(n) ? -100 : 0;
+  if (/Premium/i.test(n)) r += 60; else if (/Enhanced|Natural|Neural|Online/i.test(n)) r += 40;
+  if (/^Google/.test(n) && !MALE.test(n)) r += 30;
+  if (lang === "en" && /en-(US|GB)/i.test(v.lang)) r += 5;
+  if (v.localService === false && !/^Google|Online|Natural/.test(n)) r -= 5;
+  return r;
+}
+function pickVoice(lang, all) {
+  all = all || speechSynthesis.getVoices();
+  const v = all.filter((x) => x.lang.toLowerCase().replace("_", "-").startsWith(lang));
+  const saved = (S.bvoice || {})[lang], own = saved && v.find((x) => x.name === saved);
+  if (own) return own;
+  return v.slice().sort((a, b) => voiceRank(b, lang) - voiceRank(a, lang))[0] || null;
+}
 function browserSpeak(text, rate, lang = "en") {
   return new Promise((res) => {
     if (!window.speechSynthesis) { dlog("bs.none"); toast("Bu ekranda ses çalınamıyor."); return res(); }
@@ -161,7 +180,7 @@ function browserSpeak(text, rate, lang = "en") {
     const u = new SpeechSynthesisUtterance(text);
     const all = speechSynthesis.getVoices(), v = all.filter((v) => v.lang.toLowerCase().startsWith(lang));
     if (all.length && !v.length) toast(isPhone() ? (lang === "ja" ? "Telefonunda Japonca ses yok: Ayarlar → Metin okuma (TTS) → Google motoru → dil verilerini yükle → Japonca." : "Telefonunda İngilizce ses yok: Ayarlar → Metin okuma (TTS) → dil verilerini yükle → English.") : lang === "ja" ? "Cihazında Japonca ses yok: Windows Ayarlar → Saat ve dil → Konuşma → Ses ekle → Japonca." : "Cihazında İngilizce ses yok: Windows Ayarlar → Saat ve dil → Konuşma → Ses ekle → English.");
-    u.voice = (lang === "ja" ? v.find((x) => /ja-JP/i.test(x.lang)) : v.find((x) => x.lang === "en-GB")) || v[0] || null; u.lang = lang === "ja" ? "ja-JP" : "en-GB"; u.rate = rate;
+    u.voice = pickVoice(lang, all); u.lang = u.voice ? u.voice.lang : lang === "ja" ? "ja-JP" : "en-US"; u.rate = rate;
     dlog("bs.speak", lang + " voices=" + all.length + " match=" + v.length + " voice=" + (u.voice ? u.voice.name : "-"));
     u.volume = 1;
     if (isIOS() && !browserSpeak.hinted) { browserSpeak.hinted = true; setTimeout(() => toast("Ses gelmiyorsa: iPhone'un yanındaki sessiz mod düğmesini kapat (turuncu çizgi görünmesin) ve sesi aç.", 7000), 600); }
@@ -2571,7 +2590,9 @@ V.tercihler = (el) => {
       <p class="lbl">Seviyen: ${S.level === "A0" ? "Sıfırdan başlangıç" : S.level || "henüz ölçülmedi"} · <a href="#seviye">Seviye testini tekrar yap</a></p>
       ${S.level === "A0" ? "" : `<div class="row"><button class="btn" id="lv0">İngilizceyi sıfırdan öğrenmek istiyorum</button></div><p class="lbl">Kartlar, günün kelimeleri ve Claude'un konuşması en temelden, Türkçe açıklamalı olur.</p>`}</div>
     <div class="card"><h3>Ses</h3><div class="row"><label>Eğitmen sesi <select id="vc"><option value="">Varsayılan Claude sesi</option>${VOICES.map((v) => `<option ${S.voice === v ? "selected" : ""} value="${v}">Claude · ${v}</option>`).join("")}<option value="browser" ${S.voice === "browser" ? "selected" : ""}>Tarayıcı sesi (İngiliz aksanı)</option></select></label>
-      <label>Hız <input type="range" id="rt" min="0.7" max="1.3" step="0.05" value="${S.rate}"> <span id="rv">${S.rate}</span></label><button class="btn" id="ts">Dene</button></div></div>
+      <label>Hız <input type="range" id="rt" min="0.7" max="1.3" step="0.05" value="${S.rate}"> <span id="rv">${S.rate}</span></label><button class="btn" id="ts">Dene</button></div>
+      <div class="row" style="margin-top:12px"><label>Telefon / tarayıcı sesi (${isJA() ? "Japonca" : "İngilizce"}) <select id="bvc"></select></label><button class="btn" id="bts">Dinle</button></div>
+      <p class="lbl">Claude dışında (Android, iPhone, web) bu ses kullanılır. Boş bırakırsan en doğal kadın sesi kendiliğinden seçilir. ${isIOS() ? "iPhone'da daha akıcı ses için: Ayarlar → Erişilebilirlik → Seslendirilen İçerik → Sesler → " + (isJA() ? "Japonca → Kyoko (Gelişmiş)" : "İngilizce → Ava ya da Zoe (Premium)") + " indir, sonra bu listeden seç." : "Telefonunda daha doğal ses için: Ayarlar → Metin okuma → Google motoru → ses verilerini indir."}</p></div>
     <div class="card"><h3>Ses ve mikrofon testi</h3><p class="lbl" style="margin-top:0">Önce “Sesi test et”e bas, sonra “Mikrofonu test et”e basıp İngilizce bir cümle söyle. Sonuç kaydedilir; Claude Code'daki koçun bunu okuyup sorunu bulabilir.</p>
       <div class="row"><button class="btn" id="tsnd">🔊 Sesi test et</button><button class="btn p" id="tmic">🎤 Mikrofonu test et</button></div><div class="tx" id="tmtx" style="margin-top:10px"></div>
       <pre id="diagout" style="white-space:pre-wrap;font-size:12px;max-height:200px;overflow:auto;background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:10px;margin-top:10px">${esc(DIAG.ev.map((e) => e.join("  ")).join("\n"))}</pre></div>
@@ -2618,6 +2639,15 @@ V.tercihler = (el) => {
   $("#rt").oninput = (e) => { S.rate = +e.target.value; $("#rv").textContent = S.rate; save(); };
   if ($("#snow")) $("#snow").onclick = async () => { clearTimeout(saveT); await pullNow(); await push(); toast("Eşitlendi."); route(); };
   $("#ts").onclick = () => speak("Hello! I'm your IELTS tutor. Let's practise a little every day.");
+  const bl = isJA() ? "ja" : "en", fillV = () => {
+    const sel = $("#bvc"); if (!sel || !window.speechSynthesis) return;
+    const vs = speechSynthesis.getVoices().filter((x) => x.lang.toLowerCase().replace("_", "-").startsWith(bl)).sort((a, b) => voiceRank(b, bl) - voiceRank(a, bl));
+    const cur = (S.bvoice || {})[bl] || "", auto = pickVoice(bl, vs);
+    sel.innerHTML = `<option value="">Otomatik${auto && !cur ? " (" + esc(auto.name) + ")" : ""}</option>` + vs.map((x) => `<option value="${esc(x.name)}" ${x.name === cur ? "selected" : ""}>${esc(x.name)} · ${esc(x.lang)}</option>`).join("");
+  };
+  fillV(); try { speechSynthesis.addEventListener("voiceschanged", fillV); cleanup.push(() => speechSynthesis.removeEventListener("voiceschanged", fillV)); } catch (e) {}
+  if ($("#bvc")) $("#bvc").onchange = (e) => { S.bvoice = Object.assign({}, S.bvoice, { [bl]: e.target.value }); save(); fillV(); };
+  if ($("#bts")) $("#bts").onclick = () => browserSpeak(bl === "ja" ? "こんにちは。今日も一緒に日本語を勉強しましょう。" : "Hello! I'm your English tutor. Let's practise a little every day.", S.rate || 1, bl);
   $("#rs").onclick = async () => { if (await ask("Tüm ilerleme (kelime seviyeleri, XP, tamamlanan üniteler) silinsin mi? Bu geri alınamaz.", "Sil")) { S = Object.assign({}, DEF); save(); toast("İlerleme sıfırlandı."); go("panel"); } };
 };
 
