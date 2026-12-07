@@ -142,7 +142,7 @@ function browserSpeak(text, rate, lang = "en") {
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     const all = speechSynthesis.getVoices(), v = all.filter((v) => v.lang.toLowerCase().startsWith(lang));
-    if (all.length && !v.length) toast(lang === "ja" ? "Cihazında Japonca ses yok: Windows Ayarlar → Saat ve dil → Konuşma → Ses ekle → Japonca." : "Cihazında İngilizce ses yok: Windows Ayarlar → Saat ve dil → Konuşma → Ses ekle → English.");
+    if (all.length && !v.length) toast(isPhone() ? (lang === "ja" ? "Telefonunda Japonca ses yok: Ayarlar → Metin okuma (TTS) → Google motoru → dil verilerini yükle → Japonca." : "Telefonunda İngilizce ses yok: Ayarlar → Metin okuma (TTS) → dil verilerini yükle → English.") : lang === "ja" ? "Cihazında Japonca ses yok: Windows Ayarlar → Saat ve dil → Konuşma → Ses ekle → Japonca." : "Cihazında İngilizce ses yok: Windows Ayarlar → Saat ve dil → Konuşma → Ses ekle → English.");
     u.voice = (lang === "ja" ? v.find((x) => /ja-JP/i.test(x.lang)) : v.find((x) => x.lang === "en-GB")) || v[0] || null; u.lang = lang === "ja" ? "ja-JP" : "en-GB"; u.rate = rate;
     dlog("bs.speak", lang + " voices=" + all.length + " match=" + v.length + " voice=" + (u.voice ? u.voice.name : "-"));
     u.onstart = () => dlog("bs.start"); u.onend = () => { dlog("bs.end"); res(); }; u.onerror = (e) => { dlog("bs.err", e && e.error); res(); }; speechSynthesis.speak(u);
@@ -196,7 +196,7 @@ function recButton(btn, opts) {
     };
     if (CAP.dict) {
       REC = r; dlog("dict.start");
-      CAP.dict.start().then(() => dlog("dict.started")).catch((e) => { dlog("dict.err", (e && (e.code || e.message)) || e); toast(e && e.code === "not_granted" ? "Mikrofon izni verilmedi. Claude ayarlarından mikrofona izin ver." : "Mikrofon başlatılamadı, tekrar dene."); r.done = true; REC = null; btn.classList.remove("rec"); btn.innerHTML = idle; });
+      (CAP.dict.ext ? CAP.dict.start({ lang: opts.lang || "en-US", long: !!opts.long }) : CAP.dict.start()).then(() => dlog("dict.started")).catch((e) => { dlog("dict.err", (e && (e.code || e.message)) || e); toast(e && e.code === "not_granted" ? (CAP.dict.ext ? "Mikrofon izni verilmedi. Tarayıcının adres çubuğundaki kilit simgesinden bu siteye mikrofon izni ver." : "Mikrofon izni verilmedi. Claude ayarlarından mikrofona izin ver.") : "Mikrofon başlatılamadı, tekrar dene."); r.done = true; REC = null; btn.classList.remove("rec"); btn.innerHTML = idle; });
     } else if (SR && window.top === window && !inDesktopApp()) {
       REC = r; r.on = true;
       const boot = () => {
@@ -224,7 +224,8 @@ function noMic(msg) {
 }
 function stopRec() {
   if (!REC) return; const r = REC;
-  if (CAP.dict) CAP.dict.stop().then(() => setTimeout(r.end, 300)).catch(r.end);
+  if (CAP.dict && CAP.dict.ext) { r.btn.innerHTML = "… yazıya dökülüyor"; CAP.dict.stop().then(() => setTimeout(r.end, 100)).catch(r.end); }
+  else if (CAP.dict) CAP.dict.stop().then(() => setTimeout(r.end, 300)).catch(r.end);
   else { r.on = false; try { r.sr && r.sr.stop(); } catch (e) {} setTimeout(r.end, 1200); }
 }
 const liveTx = (el) => (f, im) => { el.innerHTML = esc(f) + `<i>${esc(im)}</i>`; };
@@ -236,7 +237,7 @@ function aiCard() {
   const c = aiCfg(), inClaude = !!(window.claude && window.claude.use);
   const using = CAP.sample ? (CAP.sample.ext ? `${AI_PROV[c.prov].name}${aiCall.model ? " (" + esc(aiCall.model) + ")" : ""}` : "Claude") : "yok";
   return `<div class="card"><h3>Yapay zekâ</h3><p style="margin-top:0">Şu an kullanılan: <b>${using}</b>.</p>
-    ${inClaude ? `<p class="lbl">Claude içinde açtığın için sohbetler ve geri bildirimler Claude ile çalışır. Claude içindeki sayfa dış sitelere bağlanamadığı için Gemini/Groq burada kullanılamaz; onları uygulamanın <a href="${APP_URL}" target="_blank" rel="noopener">web sürümünde</a> kullanabilirsin.</p>` : `<p class="lbl">Claude dışında açtın. Ücretsiz bir Gemini ya da Groq anahtarı girersen sohbetler, düzeltmeler ve üretilen içerikler onunla çalışır. Anahtar yalnızca bu tarayıcıda saklanır.</p>`}
+    ${inClaude ? `<p class="lbl">Claude içinde açtığın için sohbetler ve geri bildirimler Claude ile çalışır. Claude içindeki sayfa dış sitelere bağlanamadığı için Gemini/Groq burada kullanılamaz; onları uygulamanın <a href="${APP_URL}" target="_blank" rel="noopener">web sürümünde</a> kullanabilirsin.</p>` : `<p class="lbl">Claude dışında açtın. Ücretsiz bir Gemini ya da Groq anahtarı girersen sohbetler, düzeltmeler ve üretilen içerikler onunla çalışır. <b>Groq</b> seçersen mikrofonun söylediklerini de Groq yazıya döker (İngilizce ve Japonca, dil karışmaz). Anahtar yalnızca bu tarayıcıda saklanır.</p>`}
     <div class="row"><label>Sağlayıcı <select id="aip">${Object.entries(AI_PROV).map(([k, v]) => `<option value="${k}" ${c.prov === k ? "selected" : ""}>${v.name}</option>`).join("")}</select></label>
       <input type="password" id="aik" placeholder="${c.key ? "Kayıtlı anahtar: …" + esc(c.key.slice(-4)) : "API anahtarını yapıştır"}" autocomplete="off" style="flex:1;min-width:180px"></div>
     <div class="row" style="margin-top:8px"><input type="text" id="aim" placeholder="Model (boş bırak: otomatik seçilir)" value="${esc(c.model || "")}" style="flex:1;min-width:180px"></div>
@@ -254,10 +255,11 @@ function wireAI(el) {
       const t = await aiCall("Reply with exactly: OK", false);
       out.innerHTML = `<span class="ok">Çalışıyor ✓ (${esc(aiCall.model)})</span>`;
       if (!CAP.sample || CAP.sample.ext) CAP.sample = extSample();
+      attachGroqDict();
       $("#aik", el).value = ""; toast("Yapay zekâ bağlandı: " + AI_PROV[prov].name);
     } catch (e) { out.innerHTML = `<span class="bad">Olmadı: ${esc((e && (e.message || e.code)) || "bağlantı engellendi")}</span>`; }
   };
-  if ($("#aid", el)) $("#aid", el).onclick = () => { try { localStorage.removeItem(AIK); } catch (e) {} aiCall.list = null; if (CAP.sample && CAP.sample.ext) CAP.sample = null; toast("Anahtar silindi."); route(); };
+  if ($("#aid", el)) $("#aid", el).onclick = () => { try { localStorage.removeItem(AIK); } catch (e) {} aiCall.list = null; if (CAP.sample && CAP.sample.ext) CAP.sample = null; attachGroqDict(); toast("Anahtar silindi."); route(); };
 }
 
 // ============ Claude dışında yapay zekâ: Gemini / Groq (kullanıcının kendi anahtarıyla) ============
@@ -331,6 +333,85 @@ async function aiCall(msgs, json) {
     }
   }
   throw last || { code: "upstream_error", message: "Yanıt alınamadı" };
+}
+// ============ Claude dışında mikrofon: kayıt + Groq Whisper ============
+// Konuşmayı kaydeder, sessizlik olunca (ya da Durdur'a basınca) Groq'a gönderip yazıya döker.
+function groqDict() {
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder)) return null;
+  const cb = { p: [], f: [], s: [] }, emit = (k, v) => cb[k].forEach((f) => { try { f(v); } catch (e) {} });
+  let st = null;
+  const d = {
+    ext: true,
+    onPartial: (f) => cb.p.push(f), onFinal: (f) => cb.f.push(f), onState: (f) => cb.s.push(f),
+    async start(o = {}) {
+      if (st) await d.stop();
+      emit("s", { state: "starting" });
+      let stream;
+      try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+      catch (e) { emit("s", { state: "idle", reason: "denied" }); throw { code: "not_granted", message: "Mikrofon izni verilmedi" }; }
+      const type = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"].find((t) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || "";
+      const rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined), chunks = [];
+      st = { rec, stream, chunks, lang: /^ja/.test(o.lang || "") ? "ja" : "en", long: !!o.long, t0: Date.now(), heard: false, quiet: 0, done: null };
+      rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+      // sessizlik algılama: konuştuktan sonra kısa mod 1.6 sn, uzun mod 3 sn sessizlikte kendiliğinden durur
+      try {
+        const ac = new (window.AudioContext || window.webkitAudioContext)(), src = ac.createMediaStreamSource(stream), an = ac.createAnalyser();
+        an.fftSize = 1024; src.connect(an); st.ac = ac;
+        const buf = new Uint8Array(an.fftSize), my = st;
+        const tick = () => {
+          if (st !== my) { clearInterval(iv); return; }
+          an.getByteTimeDomainData(buf); let sum = 0; for (const v of buf) sum += (v - 128) * (v - 128);
+          const rms = Math.sqrt(sum / buf.length), now = Date.now();
+          if (rms > 6) { my.heard = true; my.quiet = now; }
+          const limit = my.long ? 3000 : 1600;
+          if ((my.heard && now - my.quiet > limit) || now - my.t0 > (my.long ? 120000 : 20000)) { clearInterval(iv); d.stop(); }
+        };
+        st.quiet = Date.now(); const iv = setInterval(tick, 100); try { ac.resume(); } catch (e) {}
+      } catch (e) {}
+      rec.start(250);
+      emit("s", { state: "listening" });
+    },
+    stop() {
+      const my = st; if (!my) return Promise.resolve();
+      if (my.done) return my.done;
+      my.done = new Promise((res) => {
+        my.rec.onstop = async () => {
+          my.stream.getTracks().forEach((t) => t.stop()); try { my.ac && my.ac.close(); } catch (e) {}
+          st = null;
+          emit("s", { state: "finishing" });
+          const blob = new Blob(my.chunks, { type: my.rec.mimeType || "audio/webm" });
+          if (blob.size < 2000) { emit("s", { state: "idle", reason: "stopped" }); return res(); }
+          emit("p", { text: "… yazıya dökülüyor" });
+          try { const t = await groqTranscribe(blob, my.lang); emit("p", { text: "" }); if (t) emit("f", { text: t }); emit("s", { state: "idle", reason: "stopped" }); }
+          catch (e) { emit("p", { text: "" }); toast("Ses yazıya dökülemedi: " + ((e && e.message) || "bağlantı hatası")); emit("s", { state: "idle", reason: "error" }); }
+          res();
+        };
+        try { my.rec.stop(); } catch (e) { my.rec.onstop(); }
+      });
+      return my.done;
+    },
+  };
+  return d;
+}
+async function groqTranscribe(blob, lang) {
+  const c = aiCfg();
+  const ext = /mp4/.test(blob.type) ? "m4a" : /ogg/.test(blob.type) ? "ogg" : "webm";
+  for (const model of ["whisper-large-v3-turbo", "whisper-large-v3"]) {
+    const fd = new FormData();
+    fd.append("file", blob, "ses." + ext); fd.append("model", model); fd.append("language", lang); fd.append("response_format", "json"); fd.append("temperature", "0");
+    const r = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", { method: "POST", headers: { Authorization: "Bearer " + c.key }, body: fd });
+    if (r.status === 404 || r.status === 400 && model !== "whisper-large-v3") continue;
+    if (!r.ok) throw aiErr(r.status);
+    const d = await r.json(); return String(d.text || "").trim();
+  }
+  throw { message: "Ses tanıma modeli bulunamadı" };
+}
+// Claude'un mikrofonu yoksa ve Groq anahtarı varsa Groq dikteyi bağla
+function attachGroqDict() {
+  const c = aiCfg();
+  if (CAP.dict && !CAP.dict.ext) return;
+  if (c.prov === "groq" && c.key) { if (!CAP.dict) { const d = groqDict(); if (d) { CAP.dict = d; wireDictation(d); } } }
+  else if (CAP.dict && CAP.dict.ext) CAP.dict = null;
 }
 function parseJSONLoose(t) {
   t = String(t).replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "").trim();
@@ -548,6 +629,7 @@ async function loadPlan() {
 
 // ---------- Bugün (ana sayfa) ----------
 V.panel = (el) => {
+  if (!CAP.sample && !(window.claude && window.claude.use)) setTimeout(() => { if (!el.querySelector("#aiwarn")) el.insertAdjacentHTML("afterbegin", `<div class="fb" id="aiwarn" style="margin-bottom:12px"><b>Yapay zekâ bağlı değil.</b> Claude dışında açtın; sohbet, mikrofon ve düzeltmeler için <a href="#tercihler">Tercihler → Yapay zekâ</a> bölümüne ücretsiz Groq anahtarını gir.</div>`); }, 0);
   const L = lvlInfo();
   ensureDaily();
   const due = deck().filter(isDue).length;
@@ -2661,6 +2743,7 @@ renderNav();
     }
   }
   if (!CAP.sample) CAP.sample = extSample();
+  attachGroqDict();
   PROF = lsGet(`ik3-prof-${ACC.uid || "anon"}`) || PROF;
   if (ACC.col) { try { const sn = await ACC.col.doc("profiles").get(); if (sn.exists) PROF = JSON.parse(sn.data().json); } catch (e) {} }
   if (!PROF.list.some((p) => p.id === PROF.active)) PROF.active = PROF.list[0].id;
