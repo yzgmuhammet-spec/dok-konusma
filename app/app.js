@@ -136,16 +136,36 @@ function speak(text, o = {}) {
   }
   return browserSpeak(text, rate, lang);
 }
+// iPhone/iPad: Safari sesi ancak bir dokunuşla "açılmış"sa çalar; mikrofondan sonra da sesi alçak kulaklık hoparlörüne verebilir
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+function audioOut() { try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) {} }
+function audioIn() { try { if (navigator.audioSession) navigator.audioSession.type = "play-and-record"; } catch (e) {} }
+(function unlockSpeech() {
+  if (!window.speechSynthesis) return;
+  try { speechSynthesis.getVoices(); speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices(); } catch (e) {}
+  const un = () => {
+    audioOut();
+    try { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); } catch (e) {}
+    document.removeEventListener("touchend", un, true); document.removeEventListener("click", un, true);
+  };
+  document.addEventListener("touchend", un, true); document.addEventListener("click", un, true);
+})();
 function browserSpeak(text, rate, lang = "en") {
   return new Promise((res) => {
     if (!window.speechSynthesis) { dlog("bs.none"); toast("Bu ekranda ses çalınamıyor."); return res(); }
+    audioOut();
+    const busy = speechSynthesis.speaking || speechSynthesis.pending;
     speechSynthesis.cancel();
+    if (busy && isIOS()) return setTimeout(() => browserSpeak(text, rate, lang).then(res), 150);
+    try { speechSynthesis.resume(); } catch (e) {}
     const u = new SpeechSynthesisUtterance(text);
     const all = speechSynthesis.getVoices(), v = all.filter((v) => v.lang.toLowerCase().startsWith(lang));
     if (all.length && !v.length) toast(isPhone() ? (lang === "ja" ? "Telefonunda Japonca ses yok: Ayarlar → Metin okuma (TTS) → Google motoru → dil verilerini yükle → Japonca." : "Telefonunda İngilizce ses yok: Ayarlar → Metin okuma (TTS) → dil verilerini yükle → English.") : lang === "ja" ? "Cihazında Japonca ses yok: Windows Ayarlar → Saat ve dil → Konuşma → Ses ekle → Japonca." : "Cihazında İngilizce ses yok: Windows Ayarlar → Saat ve dil → Konuşma → Ses ekle → English.");
     u.voice = (lang === "ja" ? v.find((x) => /ja-JP/i.test(x.lang)) : v.find((x) => x.lang === "en-GB")) || v[0] || null; u.lang = lang === "ja" ? "ja-JP" : "en-GB"; u.rate = rate;
     dlog("bs.speak", lang + " voices=" + all.length + " match=" + v.length + " voice=" + (u.voice ? u.voice.name : "-"));
-    u.onstart = () => dlog("bs.start"); u.onend = () => { dlog("bs.end"); res(); }; u.onerror = (e) => { dlog("bs.err", e && e.error); res(); }; speechSynthesis.speak(u);
+    u.volume = 1;
+    if (isIOS() && !browserSpeak.hinted) { browserSpeak.hinted = true; setTimeout(() => toast("Ses gelmiyorsa: iPhone'un yanındaki sessiz mod düğmesini kapat (turuncu çizgi görünmesin) ve sesi aç.", 7000), 600); }
+    u.onstart = () => { browserSpeak.ok = true; dlog("bs.start"); }; u.onend = () => { dlog("bs.end"); res(); }; u.onerror = (e) => { dlog("bs.err", e && e.error); res(); }; speechSynthesis.speak(u);
   });
 }
 function speakLines(lines, rate, lang = "en") {
@@ -347,8 +367,9 @@ function groqDict() {
       if (st) await d.stop();
       emit("s", { state: "starting" });
       let stream;
+      audioIn();
       try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
-      catch (e) { emit("s", { state: "idle", reason: "denied" }); throw { code: "not_granted", message: "Mikrofon izni verilmedi" }; }
+      catch (e) { audioOut(); emit("s", { state: "idle", reason: "denied" }); throw { code: "not_granted", message: "Mikrofon izni verilmedi" }; }
       const type = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"].find((t) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || "";
       const rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined), chunks = [];
       st = { rec, stream, chunks, lang: /^ja/.test(o.lang || "") ? "ja" : "en", long: !!o.long, t0: Date.now(), heard: false, quiet: 0, done: null };
@@ -376,7 +397,7 @@ function groqDict() {
       if (my.done) return my.done;
       my.done = new Promise((res) => {
         my.rec.onstop = async () => {
-          my.stream.getTracks().forEach((t) => t.stop()); try { my.ac && my.ac.close(); } catch (e) {}
+          my.stream.getTracks().forEach((t) => t.stop()); try { my.ac && my.ac.close(); } catch (e) {} audioOut();
           st = null;
           emit("s", { state: "finishing" });
           const blob = new Blob(my.chunks, { type: my.rec.mimeType || "audio/webm" });
